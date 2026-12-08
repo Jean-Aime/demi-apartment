@@ -5,12 +5,9 @@ import EnquiryForm from '@/components/contact/EnquiryForm';
 import Reveal from '@/components/Reveal';
 import SectionLabel from '@/components/ui/SectionLabel';
 import { media } from '@/data/media';
+import { propertyMapLocation } from '@/data/site';
 import { usePropertySettings } from '@/hooks/usePropertySettings';
 import { useSearchParams } from 'react-router-dom';
-
-const DIRECTIONS_URL = 'https://www.google.com/maps/dir/?api=1&destination=Kimironko+Kigali+Rwanda';
-const MAP_EMBED_URL =
-  'https://www.openstreetmap.org/export/embed.html?bbox=30.0950%2C-1.9450%2C30.1250%2C-1.9200&layer=mapnik';
 
 export default function ContactPage() {
   const contact = usePropertySettings();
@@ -25,7 +22,7 @@ export default function ContactPage() {
   const channels = [
     { icon: Mail, label: 'Email', value: contact.email, href: `mailto:${contact.email}`, external: false },
     { icon: Phone, label: 'Telephone', value: contact.phone, href: `tel:${contact.phone.replace(/\s/g, '')}`, external: false },
-    { icon: MapPin, label: 'Address', value: contact.address, href: DIRECTIONS_URL, external: true },
+    { icon: MapPin, label: 'Address', value: contact.address, href: propertyMapLocation.placeUrl, external: true },
   ];
 
   return (
@@ -140,7 +137,7 @@ export default function ContactPage() {
               the team if you would like help planning your arrival.
             </p>
             <a
-              href={DIRECTIONS_URL}
+              href={propertyMapLocation.directionsUrl}
               target="_blank"
               rel="noreferrer"
               className="btn-gold mt-8 w-fit"
@@ -152,8 +149,8 @@ export default function ContactPage() {
           <Reveal delay={120} className="md:col-span-6 md:col-start-7">
             <div className="aspect-[4/3] overflow-hidden border border-ink-200/70 bg-paper-warm">
               <iframe
-                src={MAP_EMBED_URL}
-                title="Map of Kimironko, Kigali"
+                src={propertyMapLocation.mapEmbedUrl}
+                title={`Map pin for DEMI APARTMENT at ${propertyMapLocation.coordinates}`}
                 loading="lazy"
                 referrerPolicy="no-referrer-when-downgrade"
                 className="h-full w-full border-0 grayscale-[30%] contrast-[1.02]"

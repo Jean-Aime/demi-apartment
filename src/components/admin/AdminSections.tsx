@@ -874,11 +874,43 @@ interface PropertySettings {
   email: string;
   phone: string;
   address: string;
+  bankName: string;
+  bankAccountName: string;
+  bankAccountNumber: string;
+  bankBranch: string;
+  bankSwiftCode: string;
+  mobileMoneyProvider: string;
+  mobileMoneyAccountName: string;
+  mobileMoneyNumber: string;
+  mobileMoneyMerchantCode: string;
+  otherPaymentName: string;
+  otherPaymentRecipient: string;
+  otherPaymentDetails: string;
+  otherPaymentInstructions: string;
 }
 
+const emptyPropertySettings: PropertySettings = {
+  email: '',
+  phone: '',
+  address: '',
+  bankName: '',
+  bankAccountName: '',
+  bankAccountNumber: '',
+  bankBranch: '',
+  bankSwiftCode: '',
+  mobileMoneyProvider: '',
+  mobileMoneyAccountName: '',
+  mobileMoneyNumber: '',
+  mobileMoneyMerchantCode: '',
+  otherPaymentName: '',
+  otherPaymentRecipient: '',
+  otherPaymentDetails: '',
+  otherPaymentInstructions: '',
+};
+
 export function AdminSettings() {
-  const [settings, setSettings] = useState<PropertySettings>({ email: '', phone: '', address: '' });
-  const [formSettings, setFormSettings] = useState<PropertySettings>({ email: '', phone: '', address: '' });
+  const [settings, setSettings] = useState<PropertySettings>(emptyPropertySettings);
+  const [formSettings, setFormSettings] = useState<PropertySettings>(emptyPropertySettings);
   const [editorOpen, setEditorOpen] = useState(false);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -893,13 +925,30 @@ export function AdminSettings() {
       try {
         const { data, error: queryError } = await client
           .from('property_settings')
-          .select('contact_email, contact_phone, contact_address')
+          .select('contact_email, contact_phone, contact_address, bank_name, bank_account_name, bank_account_number, bank_branch, bank_swift_code, mobile_money_provider, mobile_money_account_name, mobile_money_number, mobile_money_merchant_code, other_payment_name, other_payment_recipient, other_payment_details, other_payment_instructions')
           .eq('id', 1)
           .maybeSingle();
         if (!active) return;
         if (queryError) setError(`Could not load property settings: ${queryError.message}`);
         else if (data) {
-          const nextSettings = { email: data.contact_email ?? '', phone: data.contact_phone ?? '', address: data.contact_address ?? '' };
+          const nextSettings: PropertySettings = {
+            email: data.contact_email ?? '',
+            phone: data.contact_phone ?? '',
+            address: data.contact_address ?? '',
+            bankName: data.bank_name ?? '',
+            bankAccountName: data.bank_account_name ?? '',
+            bankAccountNumber: data.bank_account_number ?? '',
+            bankBranch: data.bank_branch ?? '',
+            bankSwiftCode: data.bank_swift_code ?? '',
+            mobileMoneyProvider: data.mobile_money_provider ?? '',
+            mobileMoneyAccountName: data.mobile_money_account_name ?? '',
+            mobileMoneyNumber: data.mobile_money_number ?? '',
+            mobileMoneyMerchantCode: data.mobile_money_merchant_code ?? '',
+            otherPaymentName: data.other_payment_name ?? '',
+            otherPaymentRecipient: data.other_payment_recipient ?? '',
+            otherPaymentDetails: data.other_payment_details ?? '',
+            otherPaymentInstructions: data.other_payment_instructions ?? '',
+          };
           setSettings(nextSettings);
           setFormSettings(nextSettings);
         }
@@ -920,12 +969,26 @@ export function AdminSettings() {
     try {
       const { error: saveError } = await supabase.from('property_settings').upsert({
         id: 1, contact_email: formSettings.email.trim(), contact_phone: formSettings.phone.trim(),
-        contact_address: formSettings.address.trim(), updated_at: new Date().toISOString(),
+        contact_address: formSettings.address.trim(),
+        bank_name: formSettings.bankName.trim(),
+        bank_account_name: formSettings.bankAccountName.trim(),
+        bank_account_number: formSettings.bankAccountNumber.trim(),
+        bank_branch: formSettings.bankBranch.trim(),
+        bank_swift_code: formSettings.bankSwiftCode.trim(),
+        mobile_money_provider: formSettings.mobileMoneyProvider.trim(),
+        mobile_money_account_name: formSettings.mobileMoneyAccountName.trim(),
+        mobile_money_number: formSettings.mobileMoneyNumber.trim(),
+        mobile_money_merchant_code: formSettings.mobileMoneyMerchantCode.trim(),
+        other_payment_name: formSettings.otherPaymentName.trim(),
+        other_payment_recipient: formSettings.otherPaymentRecipient.trim(),
+        other_payment_details: formSettings.otherPaymentDetails.trim(),
+        other_payment_instructions: formSettings.otherPaymentInstructions.trim(),
+        updated_at: new Date().toISOString(),
       });
       if (saveError) throw new Error(saveError.message);
       notifyPropertyDataChanged();
       setSettings(formSettings);
-      setNotice('Property contact settings saved.');
+      setNotice('Property and payment settings saved.');
       setEditorOpen(false);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Could not save settings.');
@@ -936,22 +999,76 @@ export function AdminSettings() {
 
   return (
     <div className="space-y-6">
-      <PageTitle eyebrow="Configuration" title="Property settings" intro="Maintain contact details shown on the public website." />
-      {error && <p className="border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800" role="alert">{error}. Apply the latest property management migration if the settings table is missing.</p>}
+      <PageTitle eyebrow="Configuration" title="Property settings" intro="Maintain public contact details and verified bank/mobile-money instructions shown during booking." />
+      {error && <p className="border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800" role="alert">{error}. Apply the latest property-management and payment-details migrations if settings columns are missing.</p>}
       {notice && <p className="border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-800" role="status">{notice}</p>}
-      <section className="flex max-w-2xl flex-col gap-5 border border-ink-100 bg-paper p-6 sm:flex-row sm:items-end sm:justify-between">
-        <dl className="space-y-4">
-          <div><dt className={labelClass}>Contact email</dt><dd className="mt-1 break-all text-sm text-ink-900">{loading ? 'Loading…' : settings.email || 'Not set'}</dd></div>
-          <div><dt className={labelClass}>Telephone</dt><dd className="mt-1 text-sm text-ink-900">{settings.phone || 'Not set'}</dd></div>
-          <div><dt className={labelClass}>Address</dt><dd className="mt-1 text-sm text-ink-900">{settings.address || 'Not set'}</dd></div>
-        </dl>
+      <section className="flex max-w-5xl flex-col gap-6 border border-ink-100 bg-paper p-6 sm:flex-row sm:items-start sm:justify-between">
+        <div className="grid flex-1 gap-8 sm:grid-cols-2">
+          <dl className="space-y-4">
+            <div><dt className={labelClass}>Contact email</dt><dd className="mt-1 break-all text-sm text-ink-900">{loading ? 'Loading…' : settings.email || 'Not set'}</dd></div>
+            <div><dt className={labelClass}>Telephone</dt><dd className="mt-1 text-sm text-ink-900">{settings.phone || 'Not set'}</dd></div>
+            <div><dt className={labelClass}>Address</dt><dd className="mt-1 text-sm text-ink-900">{settings.address || 'Not set'}</dd></div>
+          </dl>
+          <dl className="space-y-4">
+            <div>
+              <dt className={labelClass}>Bank account</dt>
+              <dd className="mt-1 text-sm text-ink-900">
+                {loading ? 'Loading…' : settings.bankAccountName && settings.bankAccountNumber
+                  ? `${settings.bankName || 'Bank'} · ${settings.bankAccountName} · ${settings.bankAccountNumber}`
+                  : 'Not configured'}
+              </dd>
+            </div>
+            <div>
+              <dt className={labelClass}>Mobile money</dt>
+              <dd className="mt-1 text-sm text-ink-900">
+                {loading ? 'Loading…' : settings.mobileMoneyAccountName && settings.mobileMoneyNumber
+                  ? `${settings.mobileMoneyProvider || 'Mobile money'} · ${settings.mobileMoneyAccountName} · ${settings.mobileMoneyNumber}`
+                  : 'Not configured'}
+              </dd>
+            </div>
+            <div><dt className={labelClass}>Other method</dt><dd className="mt-1 text-sm text-ink-900">{settings.otherPaymentName || 'Not configured'}</dd></div>
+          </dl>
+        </div>
         <button type="button" disabled={loading} onClick={() => { setFormSettings(settings); setEditorOpen(true); setError(''); }} className="btn-outline px-5 py-3 text-xs uppercase tracking-[0.12em] disabled:opacity-50">Edit settings</button>
       </section>
-      <AdminModal open={editorOpen} title="Edit property settings" description="Changes are displayed in the public contact page and footer." onClose={() => { if (!saving) setEditorOpen(false); }}>
-        <form onSubmit={saveSettings} className="space-y-5">
-          <label className={labelClass}>Contact email<input type="email" required value={formSettings.email} onChange={(event) => setFormSettings({ ...formSettings, email: event.target.value })} className={fieldClass} /></label>
-          <label className={labelClass}>Telephone<input required value={formSettings.phone} onChange={(event) => setFormSettings({ ...formSettings, phone: event.target.value })} className={fieldClass} /></label>
-          <label className={labelClass}>Address<input required value={formSettings.address} onChange={(event) => setFormSettings({ ...formSettings, address: event.target.value })} className={fieldClass} /></label>
+      <AdminModal open={editorOpen} title="Edit property settings" description="Contact and payment details are shown publicly on the booking page. Only enter verified business account information." onClose={() => { if (!saving) setEditorOpen(false); }}>
+        <form onSubmit={saveSettings} className="space-y-7">
+          <section className="space-y-4">
+            <h2 className="font-serif text-xl text-ink-900">Contact details</h2>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <label className={labelClass}>Contact email<input type="email" required value={formSettings.email} onChange={(event) => setFormSettings({ ...formSettings, email: event.target.value })} className={fieldClass} /></label>
+              <label className={labelClass}>Telephone<input required value={formSettings.phone} onChange={(event) => setFormSettings({ ...formSettings, phone: event.target.value })} className={fieldClass} /></label>
+              <label className={`${labelClass} sm:col-span-2`}>Address<input required value={formSettings.address} onChange={(event) => setFormSettings({ ...formSettings, address: event.target.value })} className={fieldClass} /></label>
+            </div>
+          </section>
+          <section className="space-y-4 border-t border-ink-100 pt-6">
+            <h2 className="font-serif text-xl text-ink-900">Bank transfer</h2>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <label className={labelClass}>Bank name<input value={formSettings.bankName} onChange={(event) => setFormSettings({ ...formSettings, bankName: event.target.value })} className={fieldClass} /></label>
+              <label className={labelClass}>Account holder name<input value={formSettings.bankAccountName} onChange={(event) => setFormSettings({ ...formSettings, bankAccountName: event.target.value })} className={fieldClass} /></label>
+              <label className={labelClass}>Account number<input type="text" inputMode="numeric" autoComplete="off" value={formSettings.bankAccountNumber} onChange={(event) => setFormSettings({ ...formSettings, bankAccountNumber: event.target.value })} className={fieldClass} /></label>
+              <label className={labelClass}>Branch<input value={formSettings.bankBranch} onChange={(event) => setFormSettings({ ...formSettings, bankBranch: event.target.value })} className={fieldClass} /></label>
+              <label className={labelClass}>SWIFT / BIC code<input value={formSettings.bankSwiftCode} onChange={(event) => setFormSettings({ ...formSettings, bankSwiftCode: event.target.value })} className={fieldClass} /></label>
+            </div>
+          </section>
+          <section className="space-y-4 border-t border-ink-100 pt-6">
+            <h2 className="font-serif text-xl text-ink-900">Mobile money</h2>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <label className={labelClass}>Provider / network<input placeholder="MTN MoMo, Airtel Money…" value={formSettings.mobileMoneyProvider} onChange={(event) => setFormSettings({ ...formSettings, mobileMoneyProvider: event.target.value })} className={fieldClass} /></label>
+              <label className={labelClass}>Registered account name<input value={formSettings.mobileMoneyAccountName} onChange={(event) => setFormSettings({ ...formSettings, mobileMoneyAccountName: event.target.value })} className={fieldClass} /></label>
+              <label className={labelClass}>Mobile money number<input type="tel" autoComplete="off" value={formSettings.mobileMoneyNumber} onChange={(event) => setFormSettings({ ...formSettings, mobileMoneyNumber: event.target.value })} className={fieldClass} /></label>
+              <label className={labelClass}>Merchant / payment code<input value={formSettings.mobileMoneyMerchantCode} onChange={(event) => setFormSettings({ ...formSettings, mobileMoneyMerchantCode: event.target.value })} className={fieldClass} /></label>
+            </div>
+          </section>
+          <section className="space-y-4 border-t border-ink-100 pt-6">
+            <h2 className="font-serif text-xl text-ink-900">Another payment method (optional)</h2>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <label className={labelClass}>Method name<input placeholder="e.g. PayPal or cash" value={formSettings.otherPaymentName} onChange={(event) => setFormSettings({ ...formSettings, otherPaymentName: event.target.value })} className={fieldClass} /></label>
+              <label className={labelClass}>Recipient name<input value={formSettings.otherPaymentRecipient} onChange={(event) => setFormSettings({ ...formSettings, otherPaymentRecipient: event.target.value })} className={fieldClass} /></label>
+              <label className={labelClass}>Account / payment details<input value={formSettings.otherPaymentDetails} onChange={(event) => setFormSettings({ ...formSettings, otherPaymentDetails: event.target.value })} className={fieldClass} /></label>
+              <label className={labelClass}>Instructions<textarea rows={3} value={formSettings.otherPaymentInstructions} onChange={(event) => setFormSettings({ ...formSettings, otherPaymentInstructions: event.target.value })} className={fieldClass} /></label>
+            </div>
+          </section>
           <div className="flex gap-3 pt-2">
             <button type="submit" disabled={saving} className="btn-gold inline-flex items-center gap-2 px-5 py-3 text-xs uppercase tracking-[0.12em] disabled:opacity-50"><Check className="h-4 w-4" />{saving ? 'Saving…' : 'Save settings'}</button>
             <button type="button" disabled={saving} onClick={() => setEditorOpen(false)} className="btn-outline px-5 py-3 text-xs uppercase tracking-[0.12em] disabled:opacity-50">Cancel</button>

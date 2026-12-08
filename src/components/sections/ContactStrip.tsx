@@ -1,14 +1,13 @@
 import { ArrowUpRight } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { usePropertySettings } from '@/hooks/usePropertySettings';
+import { propertyMapLocation } from '@/data/site';
 import Reveal from '@/components/Reveal';
 import SectionLabel from '@/components/ui/SectionLabel';
 
 /** A single gold field: the accent surface appears once per page at most. */
 export default function ContactStrip() {
   const contact = usePropertySettings();
-  const directions = 'https://www.google.com/maps/dir/?api=1&destination=Kimironko+Kigali+Rwanda';
-
   return (
     <section className="surface-gold text-ink-900">
       <div className="mx-auto grid max-w-site gap-10 px-5 py-12 sm:px-6 md:grid-cols-12 md:items-end md:px-12 md:py-16 lg:px-16">
@@ -53,7 +52,7 @@ export default function ContactStrip() {
               <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
             </Link>
             <a
-              href={directions}
+              href={propertyMapLocation.directionsUrl}
               target="_blank"
               rel="noreferrer"
               className="link-line text-ink-900/75 hover:text-ink-900"

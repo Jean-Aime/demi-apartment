@@ -3,6 +3,7 @@ import { apartmentDetailPhotos, apartmentPhotos, media, type Photo } from '@/dat
 export type GalleryCategory = 'All' | 'The residences' | 'Interiors' | 'Architecture';
 
 export interface GalleryPhoto extends Photo {
+  id?: string;
   category: Exclude<GalleryCategory, 'All'>;
   title: string;
 }
@@ -26,7 +27,7 @@ export const galleryPhotos: GalleryPhoto[] = [
   ...apartmentPhotos.map((photo, index) => ({
     ...photo,
     category: 'The residences' as const,
-    title: `Residence ${unitNumbers[index] ?? String(index + 1)}`,
+    title: unitNumbers[index] ? `Residence ${unitNumbers[index]}` : 'Bedroom detail',
   })),
   ...apartmentDetailPhotos.map((photo, index) => ({
     ...photo,

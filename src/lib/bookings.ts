@@ -164,20 +164,29 @@ const reservationRequestSchema = z.object({
   guests: z.number(),
   estimated_total: z.number().nullable(),
   currency: z.enum(['USD', 'EUR']).nullable(),
+  payment_upload_token: z.uuid().nullable(),
 });
 
 export type ReservationRequest = z.infer<typeof reservationRequestSchema>;
+
+export type RequestPaymentMethod = 'bank_transfer' | 'mobile_money' | 'other';
+export type RequestPaymentTiming = 'pay_now' | 'after_confirmation';
 
 export async function createReservationRequest(
   data: BookingData,
   policiesAccepted: boolean,
   acceptedHouseRules: { id: string; revision: number }[],
+  payment: {
+    method: RequestPaymentMethod;
+    timing: RequestPaymentTiming;
+    acknowledgedAmount: number | null;
+  },
 ): Promise<{ ok: true; request: ReservationRequest } | { ok: false; reason: 'conflict' | 'rate_limit' | 'failed'; message: string }> {
   if (!supabase) {
     return { ok: false, reason: 'failed', message: 'The reservation service is not configured.' };
   }
 
-  const { data: result, error } = await supabase.rpc('create_reservation_request', {
+  const { data: result, error } = await supabase.rpc('create_reservation_request_with_payment', {
     p_apartment_slug: data.apartmentSlug,
     p_check_in: data.checkIn,
     p_check_out: data.checkOut,
@@ -193,6 +202,9 @@ export async function createReservationRequest(
     p_accepted_house_rule_revisions: acceptedHouseRules.map((rule) => rule.revision),
     p_special_requests: data.notes,
     p_estimated_arrival_time: data.estimatedArrivalTime || null,
+    p_payment_method: payment.method,
+    p_payment_timing: payment.timing,
+    p_acknowledged_amount: payment.acknowledgedAmount,
   });
 
   if (error) {
@@ -219,6 +231,16 @@ const bookingRequestStatusSchema = z.object({
   check_out: isoDate,
   guests: z.number().int().min(1).max(MAX_GUESTS),
   status: z.enum(['pending', 'awaiting_payment', 'confirmed', 'cancelled', 'expired', 'checked_in', 'checked_out']),
+  payment_status: z.enum(['not_required', 'not_initiated', 'awaiting_payment', 'processing', 'paid', 'failed', 'refunded', 'expired', 'paid_unassigned']),
+  payment_method: z.enum(['bank_transfer', 'mobile_money', 'other']).nullable(),
+  payment_timing: z.enum(['pay_now', 'after_confirmation']).nullable(),
+  payment_amount: z.coerce.number().nullable(),
+  currency: z.enum(['USD', 'EUR']).nullable(),
+  payment_instruction_message: z.string().nullable(),
+  payment_proof_method: z.enum(['system_upload', 'whatsapp', 'email']).nullable(),
+  payment_proof_contact: z.string().nullable(),
+  payment_proof_upload_token: z.uuid().nullable(),
+  hold_expires_at: z.string().nullable(),
 });
 
 export type BookingRequestStatus = z.infer<typeof bookingRequestStatusSchema>;

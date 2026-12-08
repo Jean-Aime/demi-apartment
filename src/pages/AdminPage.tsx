@@ -9,6 +9,7 @@ import {
   ClipboardList,
   Clock3,
   ExternalLink,
+  Image,
   LayoutDashboard,
   LogOut,
   Menu,
@@ -41,8 +42,10 @@ import {
   type StatusFilter,
 } from '@/lib/admin';
 import { useApartments } from '@/hooks/useApartments';
+import { PAYMENT_PROOF_BUCKET } from '@/lib/paymentSettings';
 import AdminModal from '@/components/admin/AdminModal';
 import { AdminAmenities, AdminAvailability, AdminHouseRules } from '@/components/admin/AdminPropertyContent';
+import AdminGallery from '@/components/admin/AdminGallery';
 
 const statusStyles: Record<BookingStatus, string> = {
   pending: 'bg-gold/15 text-ink-800',
@@ -60,6 +63,7 @@ const adminNavigation = [
   { label: 'Availability', path: '/admin/availability', icon: CalendarCheck, group: 'Operations' },
   { label: 'Calendar', path: '/admin/calendar', icon: CalendarDays, group: 'Operations' },
   { label: 'Apartment Management', path: '/admin/apartments', icon: Building2, group: 'Property' },
+  { label: 'Gallery', path: '/admin/gallery', icon: Image, group: 'Property' },
   { label: 'Amenities', path: '/admin/amenities', icon: Sparkles, group: 'Property' },
   { label: 'House rules', path: '/admin/house-rules', icon: ScrollText, group: 'Property' },
   { label: 'Guests', path: '/admin/guests', icon: UsersRound, group: 'Insights' },
@@ -94,6 +98,14 @@ export default function AdminPage() {
   const [statusDrafts, setStatusDrafts] = useState<Record<string, BookingStatus>>({});
   const [selectedBooking, setSelectedBooking] = useState<BookingRequest | null>(null);
   const [selectedBookingStatus, setSelectedBookingStatus] = useState<BookingStatus>('pending');
+  const [paymentInstructionMessage, setPaymentInstructionMessage] = useState('');
+  const [paymentProofMethod, setPaymentProofMethod] = useState<'system_upload' | 'whatsapp' | 'email'>('system_upload');
+  const [paymentProofContact, setPaymentProofContact] = useState('');
+  const [paymentAmountDraft, setPaymentAmountDraft] = useState('');
+  const [paymentCurrencyDraft, setPaymentCurrencyDraft] = useState<'USD' | 'EUR'>('USD');
+  const [paymentProofUrl, setPaymentProofUrl] = useState('');
+  const [paymentProofLoading, setPaymentProofLoading] = useState(false);
+  const [paymentProofError, setPaymentProofError] = useState('');
   const [filter, setFilter] = useState<StatusFilter>('all');
   const [search, setSearch] = useState('');
   const [checkInFrom, setCheckInFrom] = useState('');
@@ -114,26 +126,52 @@ export default function AdminPage() {
       return;
     }
 
+    let active = true;
+    let initialSessionResolved = false;
+    const initializationTimer = window.setTimeout(() => {
+      if (!active || initialSessionResolved) return;
+      setAuthError('Checking your saved session is taking longer than expected. You can still try signing in; if this continues, verify the Supabase project URL, publishable key, and network connection.');
+      setAuthLoading(false);
+    }, 8000);
+
     const {
       data: { subscription },
     } = client.auth.onAuthStateChange((_event, nextSession) => {
+      if (!initialSessionResolved) {
+        initialSessionResolved = true;
+        window.clearTimeout(initializationTimer);
+      }
       setSession(nextSession);
       setAuthError('');
       setAuthLoading(false);
     });
-    client.auth.getSession().then(({ data, error }) => {
-      if (error) setAuthError(error.message);
-      setSession(data.session);
-      setAuthLoading(false);
-    }).catch((error: unknown) => {
-      setAuthError(error instanceof Error ? error.message : 'Could not restore the sign-in session.');
-      setAuthLoading(false);
-    });
+    client.auth.getSession()
+      .then(({ data, error }) => {
+        if (!active || initialSessionResolved) return;
+        initialSessionResolved = true;
+        window.clearTimeout(initializationTimer);
+        if (error) setAuthError(`Could not restore the sign-in session: ${error.message}`);
+        setSession(data.session);
+        setAuthLoading(false);
+      })
+      .catch((error: unknown) => {
+        if (!active || initialSessionResolved) return;
+        initialSessionResolved = true;
+        window.clearTimeout(initializationTimer);
+        setAuthError(error instanceof Error ? `Could not restore the sign-in session: ${error.message}` : 'Could not restore the sign-in session.');
+        setAuthLoading(false);
+      });
 
     return () => {
+      active = false;
+      window.clearTimeout(initializationTimer);
       subscription.unsubscribe();
     };
   }, []);
+
+  useEffect(() => {
+    if (isAdmin && section === 'login') navigate('/admin', { replace: true });
+  }, [isAdmin, navigate, section]);
 
   useEffect(() => {
     const client = supabase;
@@ -154,7 +192,7 @@ export default function AdminPage() {
 
         const { data, error } = await client
           .from('booking_requests')
-          .select('id, booking_reference, apartment_slug, check_in, check_out, guests, adults, children, guest_name, guest_email, guest_phone, guest_country, estimated_arrival_time, policies_accepted_at, policy_version, accepted_house_rule_ids, accepted_house_rules, notes, status, payment_status, payment_reference, total_amount, currency, payment_transaction_id, payment_verified_at, hold_expires_at, created_at')
+          .select('id, booking_reference, apartment_slug, check_in, check_out, guests, adults, children, guest_name, guest_email, guest_phone, guest_country, estimated_arrival_time, policies_accepted_at, policy_version, accepted_house_rule_ids, accepted_house_rules, notes, status, payment_status, payment_method, payment_timing, payment_amount, payment_proof_path, payment_proof_method, payment_proof_contact, payment_instruction_message, payment_reference, total_amount, currency, payment_transaction_id, payment_verified_at, hold_expires_at, created_at')
           .order('created_at', { ascending: false });
 
         if (!active) return;
@@ -182,6 +220,40 @@ export default function AdminPage() {
       active = false;
     };
   }, [isAdmin, refreshCount]);
+
+  useEffect(() => {
+    let active = true;
+    const path = selectedBooking?.payment_proof_path;
+    if (!path) {
+      setPaymentProofUrl('');
+      setPaymentProofError('');
+      setPaymentProofLoading(false);
+      return () => { active = false; };
+    }
+
+    const client = supabase;
+    if (!client || !isAdmin) {
+      setPaymentProofError('A verified admin session is required to view payment proof.');
+      return () => { active = false; };
+    }
+
+    setPaymentProofLoading(true);
+    setPaymentProofError('');
+    void client.storage.from(PAYMENT_PROOF_BUCKET).createSignedUrl(path, 300)
+      .then(({ data, error }) => {
+        if (!active) return;
+        if (error) setPaymentProofError(`Could not create a secure proof link: ${error.message}`);
+        else setPaymentProofUrl(data.signedUrl);
+      })
+      .catch((cause: unknown) => {
+        if (active) setPaymentProofError(cause instanceof Error ? cause.message : 'Could not load payment proof.');
+      })
+      .finally(() => {
+        if (active) setPaymentProofLoading(false);
+      });
+
+    return () => { active = false; };
+  }, [isAdmin, selectedBooking?.payment_proof_path]);
 
   const filteredBookings = useMemo(() => {
     const normalizedSearch = search.trim().toLowerCase();
@@ -255,7 +327,26 @@ export default function AdminPage() {
     }
   }
 
-  async function updateStatus(booking: BookingRequest, status: BookingStatus): Promise<boolean> {
+  async function updateStatus(
+    booking: BookingRequest,
+    status: BookingStatus,
+    paymentInstructions?: {
+      message: string;
+      method: 'system_upload' | 'whatsapp' | 'email';
+      contact: string;
+      amount: number;
+      currency: 'USD' | 'EUR';
+    },
+  ): Promise<boolean> {
+    if (status === 'confirmed' && booking.payment_timing === 'pay_now' && booking.payment_status !== 'paid') {
+      setActionError('Verify the direct payment in your bank or mobile-money account before confirming this request.');
+      return false;
+    }
+    if (status === 'confirmed' && booking.status === 'awaiting_payment' && booking.payment_status !== 'paid') {
+      setActionError('Verify the requested payment before confirming this booking.');
+      return false;
+    }
+
     const client = supabase;
     if (!client) {
       setActionError('Booking updates are unavailable because the Supabase service is not configured.');
@@ -265,9 +356,19 @@ export default function AdminPage() {
     setUpdatingId(booking.id);
     setActionError('');
     try {
+      const updateValues = status === 'awaiting_payment' && paymentInstructions
+        ? {
+            status,
+            payment_instruction_message: paymentInstructions.message,
+            payment_proof_method: paymentInstructions.method,
+            payment_proof_contact: paymentInstructions.method === 'system_upload' ? null : paymentInstructions.contact,
+            payment_amount: paymentInstructions.amount,
+            currency: paymentInstructions.currency,
+          }
+        : { status };
       const { data, error } = await client
         .from('booking_requests')
-        .update({ status })
+        .update(updateValues)
         .eq('id', booking.id)
         .select('id')
         .maybeSingle();
@@ -279,9 +380,29 @@ export default function AdminPage() {
         return false;
       } else {
         setBookings((current) =>
-          current.map((item) => (item.id === booking.id ? { ...item, status } : item)),
+          current.map((item) => (item.id === booking.id
+            ? {
+                ...item,
+                ...updateValues,
+                ...(status === 'awaiting_payment' && item.status !== 'awaiting_payment'
+                  ? { payment_status: item.payment_status === 'processing' ? 'processing' as const : 'awaiting_payment' as const }
+                  : {}),
+                ...(status === 'awaiting_payment' && item.status !== 'awaiting_payment' ? { hold_expires_at: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString() } : {}),
+              }
+            : item)),
         );
         setStatusDrafts((current) => ({ ...current, [booking.id]: status }));
+        setSelectedBooking((current) => current?.id === booking.id
+          ? {
+              ...current,
+              ...updateValues,
+              status,
+              ...(status === 'awaiting_payment' && current.status !== 'awaiting_payment'
+                ? { payment_status: current.payment_status === 'processing' ? 'processing' as const : 'awaiting_payment' as const }
+                : {}),
+              ...(status === 'awaiting_payment' && current.status !== 'awaiting_payment' ? { hold_expires_at: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString() } : {}),
+            }
+          : current);
         return true;
       }
     } catch (error) {
@@ -296,8 +417,86 @@ export default function AdminPage() {
 
   async function saveSelectedBookingStatus() {
     if (!selectedBooking) return;
-    const updated = await updateStatus(selectedBooking, selectedBookingStatus);
+    let paymentInstructions: Parameters<typeof updateStatus>[2];
+    if (selectedBookingStatus === 'awaiting_payment') {
+      const amount = Number(paymentAmountDraft);
+      if (!Number.isFinite(amount) || amount <= 0) {
+        setActionError('Enter the final amount the guest must pay.');
+        return;
+      }
+      if (!paymentInstructionMessage.trim()) {
+        setActionError('Add a payment message for the guest before requesting payment.');
+        return;
+      }
+      if (paymentProofMethod === 'whatsapp') {
+        const digits = paymentProofContact.replace(/\D/g, '');
+        if (!/^\+?[0-9\s()-]{7,40}$/.test(paymentProofContact.trim()) || digits.length < 7 || digits.length > 15) {
+          setActionError('Enter a valid WhatsApp phone number for payment proof.');
+          return;
+        }
+      }
+      if (paymentProofMethod === 'email' && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(paymentProofContact.trim())) {
+        setActionError('Enter a valid email address for payment proof.');
+        return;
+      }
+      paymentInstructions = {
+        message: paymentInstructionMessage.trim(),
+        method: paymentProofMethod,
+        contact: paymentProofContact.trim(),
+        amount,
+        currency: paymentCurrencyDraft,
+      };
+    }
+    const updated = await updateStatus(selectedBooking, selectedBookingStatus, paymentInstructions);
     if (updated) setSelectedBooking(null);
+  }
+
+  async function verifyManualPayment(booking: BookingRequest) {
+    const client = supabase;
+    if (!client) {
+      setActionError('Payment verification is unavailable because the Supabase service is not configured.');
+      return;
+    }
+    const hasUploadedProof = Boolean(booking.payment_proof_path) && booking.payment_status === 'processing';
+    const hasExternalProofRoute = (booking.status === 'awaiting_payment' || booking.status === 'expired')
+      && (booking.payment_proof_method === 'whatsapp' || booking.payment_proof_method === 'email')
+      && (booking.payment_status === 'awaiting_payment' || booking.payment_status === 'expired');
+    if (!hasUploadedProof && !hasExternalProofRoute) {
+      setActionError('Review the submitted payment proof before marking this payment as received.');
+      return;
+    }
+
+    const verifiedAt = new Date().toISOString();
+    const previousPaymentStatus = hasUploadedProof ? 'processing' : booking.payment_status;
+    setUpdatingId(booking.id);
+    setActionError('');
+    try {
+      const update = client
+        .from('booking_requests')
+        .update({ payment_status: 'paid', payment_verified_at: verifiedAt })
+        .eq('id', booking.id)
+        .eq('payment_status', previousPaymentStatus)
+        .eq('status', booking.status);
+      const guardedUpdate = hasUploadedProof
+        ? update.not('payment_proof_path', 'is', null)
+        : update.is('payment_proof_path', null);
+      const { data, error } = await guardedUpdate.select('id').maybeSingle();
+
+      if (error) {
+        setActionError(`Could not verify ${booking.guest_name}'s payment: ${error.message}`);
+      } else if (!data) {
+        setActionError('This payment changed before it could be verified. Refresh bookings and review its current status.');
+      } else {
+        const updatePayment = (item: BookingRequest) =>
+          item.id === booking.id ? { ...item, payment_status: 'paid' as const, payment_verified_at: verifiedAt } : item;
+        setBookings((current) => current.map(updatePayment));
+        setSelectedBooking((current) => current ? updatePayment(current) : current);
+      }
+    } catch (cause) {
+      setActionError(`Could not verify ${booking.guest_name}'s payment: ${cause instanceof Error ? cause.message : 'Unexpected network error.'}`);
+    } finally {
+      setUpdatingId(null);
+    }
   }
 
   if (authLoading) {
@@ -514,6 +713,8 @@ WHERE id = '${session.user.id}'::uuid;`}</pre>
           <AdminDashboard bookings={bookings} onNavigate={navigate} />
         ) : section === 'apartments' ? (
           <AdminApartments />
+        ) : section === 'gallery' ? (
+          <AdminGallery />
         ) : section === 'availability' ? (
           <AdminAvailability />
         ) : section === 'amenities' ? (
@@ -674,9 +875,9 @@ WHERE id = '${session.user.id}'::uuid;`}</pre>
                       </td>
                       <td className="px-6 py-5">
                         <p className="text-sm capitalize text-ink-700">{booking.payment_status.replace('_', ' ')}</p>
-                        {booking.total_amount !== null && booking.currency && (
+                        {(booking.payment_amount ?? booking.total_amount) !== null && booking.currency && (
                           <p className="mt-1 text-xs text-ink-500">
-                            {new Intl.NumberFormat('en', { style: 'currency', currency: booking.currency }).format(booking.total_amount)}
+                            {new Intl.NumberFormat('en', { style: 'currency', currency: booking.currency }).format(booking.payment_amount ?? booking.total_amount ?? 0)}
                           </p>
                         )}
                         {booking.payment_reference && <p className="mt-1 max-w-32 truncate font-mono text-[0.6rem] text-ink-400" title={booking.payment_reference}>{booking.payment_reference}</p>}
@@ -698,6 +899,11 @@ WHERE id = '${session.user.id}'::uuid;`}</pre>
                           onClick={() => {
                             setSelectedBooking(booking);
                             setSelectedBookingStatus(statusDrafts[booking.id] ?? booking.status);
+                            setPaymentInstructionMessage(booking.payment_instruction_message ?? '');
+                            setPaymentProofMethod(booking.payment_proof_method ?? 'system_upload');
+                            setPaymentProofContact(booking.payment_proof_contact ?? '');
+                            setPaymentAmountDraft(String(booking.payment_amount ?? booking.total_amount ?? ''));
+                            setPaymentCurrencyDraft(booking.currency ?? 'USD');
                             setActionError('');
                           }}
                           className="border border-ink-200 px-3 py-2 text-xs text-ink-700 hover:border-gold hover:text-gold disabled:cursor-not-allowed disabled:opacity-40"
@@ -740,7 +946,27 @@ WHERE id = '${session.user.id}'::uuid;`}</pre>
               <div><dt className="eyebrow">Policies accepted</dt><dd className="mt-1 text-sm text-ink-900">{selectedBooking.policies_accepted_at ? `${new Date(selectedBooking.policies_accepted_at).toLocaleString()} (${selectedBooking.policy_version ?? 'version not recorded'})` : 'Not recorded'}</dd></div>
               <div className="sm:col-span-2"><dt className="eyebrow">House rules accepted</dt><dd className="mt-2 text-sm text-ink-700">{selectedBooking.accepted_house_rules.length ? <ul className="list-disc space-y-1 pl-5">{selectedBooking.accepted_house_rules.map((rule) => <li key={`${rule.id}-${rule.revision}`}>{rule.category}: {rule.title} (revision {rule.revision})</li>)}</ul> : 'No published rules were in force when this reservation was created.'}</dd></div>
               <div><dt className="eyebrow">Payment state</dt><dd className="mt-1 text-sm capitalize text-ink-900">{selectedBooking.payment_status.replace('_', ' ')}</dd></div>
+              <div><dt className="eyebrow">Payment method</dt><dd className="mt-1 text-sm text-ink-900">{selectedBooking.payment_method === 'bank_transfer' ? 'Bank transfer' : selectedBooking.payment_method === 'mobile_money' ? 'Mobile money' : selectedBooking.payment_method === 'other' ? 'Other method' : 'Not selected'}</dd></div>
+              <div><dt className="eyebrow">Payment timing</dt><dd className="mt-1 text-sm text-ink-900">{selectedBooking.payment_timing === 'pay_now' ? 'Paid before confirmation' : selectedBooking.payment_timing === 'after_confirmation' ? 'After confirmation' : 'Not selected'}</dd></div>
+              <div><dt className="eyebrow">Amount due / submitted</dt><dd className="mt-1 text-sm text-ink-900">{selectedBooking.payment_amount !== null && selectedBooking.currency ? new Intl.NumberFormat('en', { style: 'currency', currency: selectedBooking.currency }).format(selectedBooking.payment_amount) : 'Not provided'}</dd></div>
+              {selectedBooking.payment_proof_method && (
+                <div><dt className="eyebrow">Proof route</dt><dd className="mt-1 break-words text-sm text-ink-900">{selectedBooking.payment_proof_method === 'system_upload' ? 'Secure website upload' : selectedBooking.payment_proof_method === 'whatsapp' ? `WhatsApp · ${selectedBooking.payment_proof_contact ?? 'number not set'}` : `Email · ${selectedBooking.payment_proof_contact ?? 'address not set'}`}</dd></div>
+              )}
+              {selectedBooking.payment_instruction_message && (
+                <div className="sm:col-span-2"><dt className="eyebrow">Guest-facing payment note</dt><dd className="mt-1 whitespace-pre-line text-sm text-ink-700">{selectedBooking.payment_instruction_message}</dd></div>
+              )}
             </dl>
+            {selectedBooking.payment_proof_path && (
+              <section className="space-y-3 border border-ink-100 bg-paper-warm p-4" aria-label="Payment proof">
+                <h3 className="text-sm font-medium text-ink-900">Payment proof</h3>
+                {paymentProofLoading && <p className="text-xs text-ink-500">Preparing a secure link…</p>}
+                {paymentProofError && <p className="text-xs text-rose-700" role="alert">{paymentProofError}</p>}
+                {paymentProofUrl && <a href={paymentProofUrl} target="_blank" rel="noreferrer" className="link-line text-ink-900">View submitted proof</a>}
+                {selectedBooking.payment_status === 'processing' && (
+                  <p className="text-xs leading-relaxed text-ink-600">Check the uploaded receipt and verify the transfer in your bank or mobile-money account before marking it received.</p>
+                )}
+              </section>
+            )}
             <label className="block text-xs font-medium uppercase tracking-[0.12em] text-ink-500">
               Booking status
               <select value={selectedBookingStatus} onChange={(event) => setSelectedBookingStatus(event.target.value as BookingStatus)} className="mt-2 w-full border border-ink-200 bg-paper px-3 py-3 text-sm capitalize text-ink-900 outline-none focus:border-gold">
@@ -753,15 +979,76 @@ WHERE id = '${session.user.id}'::uuid;`}</pre>
                   </option>
                 ))}
               </select>
-              {!['paid', 'paid_unassigned'].includes(selectedBooking.payment_status) && selectedBookingStatus === 'confirmed' && (
-                <p className="mt-2 text-xs text-amber-800">Online payment is not configured. Confirm manually only after you have checked availability and agreed payment arrangements with the guest.</p>
+              {selectedBooking.payment_status === 'processing' && selectedBookingStatus === 'confirmed' && (
+                <p className="mt-2 text-xs text-amber-800">A receipt is submitted but payment is not verified. Verify the funds before confirming this direct-pay request.</p>
+              )}
+              {!['paid', 'paid_unassigned', 'processing'].includes(selectedBooking.payment_status) && selectedBookingStatus === 'confirmed' && selectedBooking.payment_timing !== 'pay_now' && (
+                <p className="mt-2 text-xs text-amber-800">Check availability and agree payment arrangements with the guest before confirming.</p>
               )}
               {selectedBooking.payment_status === 'paid_unassigned' && (
                 <p className="mt-2 text-xs text-rose-700">Payment is verified but the original date hold expired. Confirm only after the team resolves availability.</p>
               )}
             </label>
+            {selectedBookingStatus === 'awaiting_payment' && (
+              <section className="space-y-4 border border-amber-200 bg-amber-50/60 p-4" aria-label="Payment instructions for guest">
+                <div>
+                  <h3 className="text-sm font-medium text-ink-900">Payment instructions for the guest</h3>
+                  <p className="mt-1 text-xs leading-relaxed text-ink-600">
+                    {selectedBooking.status === 'awaiting_payment' && selectedBooking.hold_expires_at
+                      ? `This request already has a payment hold until ${new Date(selectedBooking.hold_expires_at).toLocaleString()}; saving instructions will not extend it.`
+                      : 'Saving this status holds the requested dates for 24 hours. If payment is not recorded by then, the request expires and the dates are released.'}
+                  </p>
+                </div>
+                <div className="grid gap-4 sm:grid-cols-[1fr_auto]">
+                  <label className="block text-xs font-medium uppercase tracking-[0.12em] text-ink-500">
+                    Final amount due
+                    <input type="number" min="0.01" step="0.01" required value={paymentAmountDraft} onChange={(event) => setPaymentAmountDraft(event.target.value)} className="mt-2 w-full border border-ink-200 bg-paper px-3 py-3 text-sm text-ink-900 outline-none focus:border-gold" />
+                  </label>
+                  <label className="block text-xs font-medium uppercase tracking-[0.12em] text-ink-500">
+                    Currency
+                    <select value={paymentCurrencyDraft} onChange={(event) => setPaymentCurrencyDraft(event.target.value as 'USD' | 'EUR')} className="mt-2 w-full border border-ink-200 bg-paper px-3 py-3 text-sm text-ink-900 outline-none focus:border-gold">
+                      <option value="USD">USD</option>
+                      <option value="EUR">EUR</option>
+                    </select>
+                  </label>
+                </div>
+                <label className="block text-xs font-medium uppercase tracking-[0.12em] text-ink-500">
+                  Message shown to the guest
+                  <textarea rows={4} maxLength={2000} required value={paymentInstructionMessage} onChange={(event) => setPaymentInstructionMessage(event.target.value)} placeholder="Explain what they need to pay, how to identify the transfer, and any next steps." className="mt-2 w-full border border-ink-200 bg-paper px-3 py-3 text-sm normal-case leading-relaxed text-ink-900 outline-none focus:border-gold" />
+                </label>
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <label className="block text-xs font-medium uppercase tracking-[0.12em] text-ink-500">
+                    How should the guest send proof?
+                    <select value={paymentProofMethod} onChange={(event) => setPaymentProofMethod(event.target.value as 'system_upload' | 'whatsapp' | 'email')} className="mt-2 w-full border border-ink-200 bg-paper px-3 py-3 text-sm text-ink-900 outline-none focus:border-gold">
+                      <option value="system_upload">Upload securely on this website</option>
+                      <option value="whatsapp">Send via WhatsApp</option>
+                      <option value="email">Send via email</option>
+                    </select>
+                  </label>
+                  {paymentProofMethod !== 'system_upload' && (
+                    <label className="block text-xs font-medium uppercase tracking-[0.12em] text-ink-500">
+                      {paymentProofMethod === 'whatsapp' ? 'WhatsApp number' : 'Proof email address'}
+                      <input type={paymentProofMethod === 'email' ? 'email' : 'tel'} required value={paymentProofContact} onChange={(event) => setPaymentProofContact(event.target.value)} className="mt-2 w-full border border-ink-200 bg-paper px-3 py-3 text-sm normal-case text-ink-900 outline-none focus:border-gold" />
+                    </label>
+                  )}
+                </div>
+              </section>
+            )}
+            {(selectedBooking.status === 'awaiting_payment' || selectedBooking.status === 'expired')
+              && (selectedBooking.payment_status === 'awaiting_payment' || selectedBooking.payment_status === 'expired')
+              && (selectedBooking.payment_proof_method === 'whatsapp' || selectedBooking.payment_proof_method === 'email') && (
+                <p className="text-xs leading-relaxed text-ink-500">For external proof, first review the receipt in the selected channel and verify the funds independently, then use “Confirm external proof received”.</p>
+              )}
             {actionError && <p className="text-sm text-rose-700" role="alert">{actionError}</p>}
             <div className="flex gap-3 pt-2">
+              {((selectedBooking.payment_status === 'processing' && selectedBooking.payment_proof_path)
+                || ((selectedBooking.status === 'awaiting_payment' || selectedBooking.status === 'expired')
+                  && (selectedBooking.payment_status === 'awaiting_payment' || selectedBooking.payment_status === 'expired')
+                  && (selectedBooking.payment_proof_method === 'whatsapp' || selectedBooking.payment_proof_method === 'email'))) && (
+                <button type="button" disabled={Boolean(updatingId)} onClick={() => void verifyManualPayment(selectedBooking)} className="btn-outline px-5 py-3 text-xs uppercase tracking-[0.12em] disabled:opacity-50">
+                  {updatingId === selectedBooking.id ? 'Verifying…' : selectedBooking.payment_proof_path ? 'Mark payment received' : 'Confirm external proof received'}
+                </button>
+              )}
               <button type="button" disabled={Boolean(updatingId)} onClick={() => void saveSelectedBookingStatus()} className="btn-gold px-5 py-3 text-xs uppercase tracking-[0.12em] disabled:opacity-50">
                 {updatingId ? 'Saving…' : 'Save status'}
               </button>

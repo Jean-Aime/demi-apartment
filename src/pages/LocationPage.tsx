@@ -6,11 +6,8 @@ import Reveal from '@/components/Reveal';
 import SectionLabel from '@/components/ui/SectionLabel';
 import EditorialImage from '@/components/ui/EditorialImage';
 import { media } from '@/data/media';
+import { propertyMapLocation } from '@/data/site';
 import { usePropertySettings } from '@/hooks/usePropertySettings';
-
-const MAP_EMBED_URL =
-  'https://www.openstreetmap.org/export/embed.html?bbox=30.0950%2C-1.9450%2C30.1250%2C-1.9200&layer=mapnik';
-const DIRECTIONS_URL = 'https://www.google.com/maps/dir/?api=1&destination=Kimironko+Kigali+Rwanda';
 
 export default function LocationPage() {
   const contact = usePropertySettings();
@@ -55,7 +52,7 @@ export default function LocationPage() {
                 </p>
                 <div className="mt-6 flex flex-wrap items-center gap-x-7 gap-y-4">
                   <a
-                    href={DIRECTIONS_URL}
+                    href={propertyMapLocation.directionsUrl}
                     target="_blank"
                     rel="noreferrer"
                     className="btn-gold"
@@ -76,8 +73,8 @@ export default function LocationPage() {
             <div className="relative">
               <div className="relative aspect-[4/3] overflow-hidden border border-ink-900/10 bg-paper-warm md:aspect-[5/4]">
                 <iframe
-                  src={MAP_EMBED_URL}
-                  title="Map of Kimironko, Kigali"
+                  src={propertyMapLocation.mapEmbedUrl}
+                  title={`Map pin for DEMI APARTMENT at ${propertyMapLocation.coordinates}`}
                   loading="lazy"
                   referrerPolicy="no-referrer-when-downgrade"
                   className="h-full w-full border-0 grayscale-[30%] contrast-[1.02]"
@@ -85,7 +82,7 @@ export default function LocationPage() {
               </div>
               <div aria-hidden="true" className="pointer-events-none absolute -bottom-3 -right-3 h-20 w-20 border-b border-r border-gold-bronze/60" />
               <p className="mt-4 font-sans text-[0.6rem] uppercase tracking-[0.22em] text-ink-400">
-                Neighbourhood map · approximate
+                Pinned property location · Kimironko
               </p>
             </div>
           </Reveal>
@@ -114,7 +111,7 @@ export default function LocationPage() {
                 icon: MapPin,
                 label: 'Address',
                 body: contact.address,
-                action: { label: 'Open in maps', href: DIRECTIONS_URL, external: true },
+                action: { label: 'Open in maps', href: propertyMapLocation.placeUrl, external: true },
               },
               {
                 icon: Mail,
@@ -126,7 +123,7 @@ export default function LocationPage() {
                 icon: Navigation,
                 label: 'Directions',
                 body: 'Open turn-by-turn directions to Kimironko, Kigali in Google Maps.',
-                action: { label: 'Get directions', href: DIRECTIONS_URL, external: true },
+                action: { label: 'Get directions', href: propertyMapLocation.directionsUrl, external: true },
               },
             ].map((item, index) => (
               <Reveal key={item.label} delay={index * 100}>

@@ -12,8 +12,16 @@ export const contact = {
   address: 'Kimironko, Kigali, Rwanda',
 } as const;
 
+export const propertyMapLocation = {
+  coordinates: '-1.9239339,30.1022414',
+  directionsUrl: 'https://www.google.com/maps/dir/?api=1&destination=-1.9239339%2C30.1022414',
+  mapEmbedUrl: 'https://maps.google.com/maps?q=-1.9239339%2C30.1022414&z=17&output=embed',
+  placeUrl: 'https://www.google.com/maps/search/?api=1&query=-1.9239339%2C30.1022414',
+} as const;
+
 export const navigation: NavItem[] = [
   { label: 'Residences', to: '/apartments' },
+  { label: 'Gallery', to: '/gallery' },
   { label: 'Experience', to: '/experience' },
   { label: 'About', to: '/about' },
   { label: 'Contact', to: '/contact' },

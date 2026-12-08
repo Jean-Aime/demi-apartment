@@ -4,11 +4,8 @@ import { media } from '@/data/media';
 import Reveal from '@/components/Reveal';
 import SectionLabel from '@/components/ui/SectionLabel';
 import EditorialImage from '@/components/ui/EditorialImage';
+import { propertyMapLocation } from '@/data/site';
 import { usePropertySettings } from '@/hooks/usePropertySettings';
-
-const MAP_EMBED_URL =
-  'https://www.openstreetmap.org/export/embed.html?bbox=30.0950%2C-1.9450%2C30.1250%2C-1.9200&layer=mapnik';
-const DIRECTIONS_URL = 'https://www.google.com/maps/dir/?api=1&destination=Kimironko+Kigali+Rwanda';
 
 export default function HomeLocation() {
   const contact = usePropertySettings();
@@ -37,7 +34,7 @@ export default function HomeLocation() {
                   <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
                 </Link>
                 <a
-                  href={DIRECTIONS_URL}
+                  href={propertyMapLocation.directionsUrl}
                   target="_blank"
                   rel="noreferrer"
                   className="link-line text-ink-600 hover:text-ink-900"
@@ -53,8 +50,8 @@ export default function HomeLocation() {
             <div className="relative">
               <div className="relative aspect-[5/4] overflow-hidden border border-ink-900/10 bg-paper">
                 <iframe
-                  src={MAP_EMBED_URL}
-                  title="Map of Kimironko, Kigali"
+                  src={propertyMapLocation.mapEmbedUrl}
+                  title={`Map pin for DEMI APARTMENT at ${propertyMapLocation.coordinates}`}
                   loading="lazy"
                   referrerPolicy="no-referrer-when-downgrade"
                   className="h-full w-full border-0 grayscale-[35%] contrast-[1.02]"

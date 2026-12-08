@@ -3,7 +3,7 @@ import { motion } from 'framer-motion';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { Link, useNavigate } from 'react-router-dom';
-import { ArrowLeft, ArrowRight, Check, Clock3, Loader2, Search, ShieldCheck } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Check, Clock3, Landmark, Loader2, Search, ShieldCheck, Smartphone } from 'lucide-react';
 import type { Apartment } from '@/data/apartments';
 import { getApartmentPath } from '@/lib/apartmentRoutes';
 import DateRangeCalendar from '@/components/booking/DateRangeCalendar';
@@ -17,9 +17,19 @@ import {
   fetchBookedRanges,
   formatIsoDate,
   overlapsBookedRange,
+  type RequestPaymentMethod,
+  type RequestPaymentTiming,
   type BookingData,
   type BookingInput,
 } from '@/lib/bookings';
+import {
+  attachBookingPaymentProof,
+  emptyPublicPaymentSettings,
+  fetchPublicPaymentSettings,
+  uploadBookingPaymentProof,
+  validateBookingPaymentProof,
+  type PublicPaymentSettings,
+} from '@/lib/paymentSettings';
 import {
   fetchPublicAmenities,
   fetchPublishedHouseRules,
@@ -53,6 +63,12 @@ function priceLabel(amount: number, currency: string): string {
   return new Intl.NumberFormat('en', { style: 'currency', currency }).format(amount);
 }
 
+function paymentMethodConfigured(settings: PublicPaymentSettings, method: RequestPaymentMethod): boolean {
+  if (method === 'bank_transfer') return Boolean(settings.bankAccountName && settings.bankAccountNumber);
+  if (method === 'mobile_money') return Boolean(settings.mobileMoneyAccountName && settings.mobileMoneyNumber);
+  return Boolean(settings.otherPaymentName && (settings.otherPaymentDetails || settings.otherPaymentInstructions));
+}
+
 export default function BookingForm({
   apartments,
   initialApartmentSlug,
@@ -71,6 +87,14 @@ export default function BookingForm({
   const [publishedRules, setPublishedRules] = useState<PropertyHouseRule[]>([]);
   const [sharedAmenities, setSharedAmenities] = useState<PropertyAmenity[]>([]);
   const [submittedRequest, setSubmittedRequest] = useState<string | null>(null);
+  const [paymentSettings, setPaymentSettings] = useState<PublicPaymentSettings>(emptyPublicPaymentSettings);
+  const [paymentSettingsLoading, setPaymentSettingsLoading] = useState(true);
+  const [paymentSettingsError, setPaymentSettingsError] = useState('');
+  const [paymentMethod, setPaymentMethod] = useState<RequestPaymentMethod>('bank_transfer');
+  const [paymentTiming, setPaymentTiming] = useState<RequestPaymentTiming>('after_confirmation');
+  const [paymentProofFile, setPaymentProofFile] = useState<File | null>(null);
+  const [uploadedProofPath, setUploadedProofPath] = useState<string | null>(null);
+  const [paymentUploadToken, setPaymentUploadToken] = useState<string | null>(null);
   const [rulesError, setRulesError] = useState('');
   const {
     register,
@@ -105,14 +129,17 @@ export default function BookingForm({
   const selectedApartment = apartments.find((apartment) => apartment.slug === apartmentSlug);
   const requestOnly = Boolean(selectedApartment && !selectedApartment.bookingEnabled);
   const steps = requestOnly
-    ? ['Dates', 'Residence', 'Your details', 'Review', 'Request', 'Payment']
+    ? ['Dates', 'Residence', 'Your details', 'Review', 'Payment', 'Request sent']
     : ['Dates', 'Residence', 'Your details', 'Review', 'Payment'];
   const nights = checkIn && checkOut && checkOut > checkIn
     ? Math.round((Date.parse(`${checkOut}T00:00:00Z`) - Date.parse(`${checkIn}T00:00:00Z`)) / 86_400_000)
     : 0;
   const guests = adults + children;
   const nightlyRate = selectedApartment?.startingPrice;
-  const estimate = nightlyRate && nights > 0 ? nightlyRate.amount * nights : undefined;
+  const estimate =
+    nightlyRate && nights > 0 && nightlyRate.amount > 0 && ['USD', 'EUR'].includes(nightlyRate.currency)
+      ? Math.round(nightlyRate.amount * nights * 100) / 100
+      : undefined;
 
   useEffect(() => {
     let active = true;
@@ -130,6 +157,34 @@ export default function BookingForm({
     };
     void loadRules();
     const unsubscribe = subscribeToPropertyDataChanges(() => { void loadRules(); });
+    return () => { active = false; unsubscribe(); };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    const loadPaymentSettings = async () => {
+      setPaymentSettingsLoading(true);
+      setPaymentSettingsError('');
+      try {
+        const settings = await fetchPublicPaymentSettings();
+        if (!active) return;
+        setPaymentSettings(settings);
+        setPaymentMethod((current) => {
+          if (paymentMethodConfigured(settings, current)) return current;
+          if (paymentMethodConfigured(settings, 'bank_transfer')) return 'bank_transfer';
+          if (paymentMethodConfigured(settings, 'mobile_money')) return 'mobile_money';
+          if (paymentMethodConfigured(settings, 'other')) return 'other';
+          return 'other';
+        });
+      } catch (cause) {
+        if (active) setPaymentSettingsError(cause instanceof Error ? cause.message : 'Payment instructions could not be loaded.');
+      } finally {
+        if (active) setPaymentSettingsLoading(false);
+      }
+    };
+
+    void loadPaymentSettings();
+    const unsubscribe = subscribeToPropertyDataChanges(() => { void loadPaymentSettings(); });
     return () => { active = false; unsubscribe(); };
   }, []);
 
@@ -215,8 +270,13 @@ export default function BookingForm({
       return;
     }
 
-    setCreating(true);
     setRootError('');
+    if (requestOnly) {
+      setStep(5);
+      return;
+    }
+
+    setCreating(true);
     try {
       const values = bookingSchema.parse(watch());
       if (rulesError) {
@@ -228,20 +288,6 @@ export default function BookingForm({
         .sort((left, right) => left.id.localeCompare(right.id));
       if (!selectedApartment) {
         setRootError('Choose a residence before continuing.');
-        return;
-      }
-      if (!selectedApartment.bookingEnabled) {
-        const requestResult = await createReservationRequest(values, acceptedTerms, ruleVersions);
-        if (!requestResult.ok) {
-          setRootError(requestResult.message);
-          if (requestResult.reason === 'conflict') {
-            setStep(1);
-            setSearchResults([]);
-          }
-          return;
-        }
-        setSubmittedRequest(requestResult.request.request_reference);
-        setStep(5);
         return;
       }
       const result = await createReservationHold(values, acceptedTerms, ruleVersions);
@@ -256,6 +302,96 @@ export default function BookingForm({
       navigate(`/booking/checkout?token=${encodeURIComponent(result.reservation.checkout_token)}`);
     } catch (error) {
       setRootError(error instanceof Error ? error.message : 'Could not create the reservation hold.');
+    } finally {
+      setCreating(false);
+    }
+  }
+
+  async function submitBookingRequest() {
+    if (!selectedApartment || !requestOnly) {
+      setRootError('Choose a request-only residence before sending your request.');
+      return;
+    }
+    if (!acceptedTerms) {
+      setRootError('Please accept the terms, privacy and cancellation information before continuing.');
+      return;
+    }
+    if (paymentTiming === 'pay_now' && !paymentMethodConfigured(paymentSettings, paymentMethod)) {
+      setRootError('The selected payment method does not have verified payment instructions yet.');
+      return;
+    }
+    if (paymentTiming === 'pay_now' && (estimate === undefined || estimate <= 0)) {
+      setRootError('A full payment estimate is not available. Choose to pay after the property confirms your request.');
+      return;
+    }
+    if (paymentTiming === 'pay_now' && submittedRequest && !paymentProofFile && !uploadedProofPath) {
+      setRootError('Upload a screenshot or PDF proof of the full estimated payment.');
+      return;
+    }
+    if (paymentTiming === 'pay_now' && submittedRequest && paymentProofFile) {
+      const proofError = validateBookingPaymentProof(paymentProofFile);
+      if (proofError) {
+        setRootError(proofError);
+        return;
+      }
+    }
+
+    setCreating(true);
+    setRootError('');
+    try {
+      let reference = submittedRequest;
+      let uploadToken = paymentUploadToken;
+      let createdRequest = false;
+      if (!reference) {
+        const values = bookingSchema.parse(watch());
+        if (rulesError) {
+          setRootError(`Published house rules could not be verified: ${rulesError}`);
+          return;
+        }
+        const ruleVersions = publishedRules
+          .map((rule) => ({ id: rule.id, revision: rule.revision }))
+          .sort((left, right) => left.id.localeCompare(right.id));
+        const requestResult = await createReservationRequest(values, acceptedTerms, ruleVersions, {
+          method: paymentMethod,
+          timing: paymentTiming,
+          acknowledgedAmount: paymentTiming === 'pay_now' ? estimate ?? null : null,
+        });
+        if (!requestResult.ok) {
+          setRootError(requestResult.message);
+          if (requestResult.reason === 'conflict') {
+            setStep(1);
+            setSearchResults([]);
+          }
+          return;
+        }
+        reference = requestResult.request.request_reference;
+        uploadToken = requestResult.request.payment_upload_token;
+        setSubmittedRequest(reference);
+        setPaymentUploadToken(uploadToken);
+        createdRequest = true;
+      }
+
+      if (paymentTiming === 'pay_now') {
+        if (createdRequest) return;
+        if (!uploadToken) {
+          setRootError(`Request ${reference} was created, but its secure proof token is missing. Contact the property team with this reference.`);
+          return;
+        }
+        let proofPath = uploadedProofPath;
+        if (!proofPath) {
+          if (!paymentProofFile) {
+            setRootError(`Request ${reference} was created, but the payment proof file is no longer available. Contact the property team with this reference.`);
+            return;
+          }
+          proofPath = await uploadBookingPaymentProof(reference, uploadToken, paymentProofFile);
+          setUploadedProofPath(proofPath);
+        }
+        await attachBookingPaymentProof(reference, watch('guestEmail'), uploadToken, proofPath);
+      }
+
+      setStep(6);
+    } catch (error) {
+      setRootError(error instanceof Error ? error.message : 'The booking request could not be submitted.');
     } finally {
       setCreating(false);
     }
@@ -528,105 +664,178 @@ export default function BookingForm({
           {rootError && <p className="text-sm text-rose-700" role="alert">{rootError}</p>}
           <p className="border-l-2 border-gold bg-paper-warm px-4 py-3 text-xs leading-relaxed text-ink-600">
             {requestOnly
-              ? 'Sending this request does not reserve the room or charge you. The property will contact you to confirm availability, capacity, details, and the final price.'
+              ? 'Your request will not reserve the room. You can choose to pay after confirmation or pay the full current estimate and send proof for admin review; payment does not guarantee room availability.'
               : 'Continuing creates a database-backed 15-minute hold. It does not charge you or confirm the stay. The payment gateway is not configured; do not enter card details.'}
           </p>
           <div className="flex flex-wrap gap-3">
             <button type="button" disabled={creating} onClick={() => setStep(3)} className="btn-outline inline-flex items-center gap-2 px-6 py-3 text-xs uppercase tracking-[0.12em]"><ArrowLeft className="h-4 w-4" aria-hidden="true" /> Back</button>
             <button type="button" disabled={creating} onClick={() => void createHold()} className="btn-gold inline-flex items-center gap-2 px-6 py-3 text-xs uppercase tracking-[0.12em] disabled:opacity-60">
               {creating ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : requestOnly ? <ArrowRight className="h-4 w-4" aria-hidden="true" /> : <Clock3 className="h-4 w-4" aria-hidden="true" />}
-              {creating ? requestOnly ? 'Sending request' : 'Creating secure hold' : requestOnly ? 'Send booking request' : 'Continue to awaiting payment'}
+              {creating ? 'Continuing…' : requestOnly ? 'Choose payment option' : 'Continue to awaiting payment'}
             </button>
           </div>
         </section>
       )}
-      {step === 5 && submittedRequest && selectedApartment && (
+      {step === 5 && requestOnly && selectedApartment && (
+        <section className="space-y-8" aria-labelledby="request-payment-title">
+          <div className="flex h-12 w-12 items-center justify-center rounded-full bg-paper-warm text-gold-deep">
+            <Landmark className="h-6 w-6" aria-hidden="true" />
+          </div>
+          <div>
+            <p className="eyebrow">Step 5 of 6 · Payment preference</p>
+            <h2 id="request-payment-title" className="display mt-2 text-[2rem] text-ink-900 md:text-[2.25rem]">Choose how you plan to pay.</h2>
+            <p className="mt-3 text-sm leading-relaxed text-ink-600">
+              Choose a method and timing. You can pay after the property confirms your request, or pay the full current estimate now and attach your proof. Your request is not a confirmed booking and payment does not reserve the dates.
+            </p>
+          </div>
+
+          {paymentSettingsLoading ? (
+            <p className="border border-ink-100 bg-paper p-5 text-sm text-ink-500">Loading verified payment details…</p>
+          ) : paymentSettingsError ? (
+            <p className="border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800" role="alert">{paymentSettingsError} You can still send a request and ask the team to arrange a method after confirmation.</p>
+          ) : null}
+
+          <fieldset className="space-y-4" disabled={Boolean(submittedRequest)}>
+            <legend className="font-medium text-ink-900">Select a payment method</legend>
+            <div className="grid gap-4 md:grid-cols-3">
+              <label className={`border p-4 transition-colors ${paymentMethod === 'bank_transfer' ? 'border-gold-bronze bg-paper-warm' : 'border-ink-100'} ${!paymentMethodConfigured(paymentSettings, 'bank_transfer') ? 'opacity-65' : ''}`}>
+                <span className="flex items-center gap-3">
+                  <input type="radio" name="payment-method" value="bank_transfer" checked={paymentMethod === 'bank_transfer'} disabled={!paymentMethodConfigured(paymentSettings, 'bank_transfer')} onChange={() => setPaymentMethod('bank_transfer')} className="accent-[#B49A62]" />
+                  <Landmark className="h-5 w-5 text-gold-deep" aria-hidden="true" />
+                  <span className="text-sm font-medium text-ink-900">Bank transfer</span>
+                </span>
+                {paymentMethodConfigured(paymentSettings, 'bank_transfer') ? (
+                  <dl className="mt-4 space-y-3 border-t border-ink-200 pt-4 text-sm">
+                    <div><dt className="eyebrow">Bank</dt><dd className="mt-1 text-ink-700">{paymentSettings.bankName}</dd></div>
+                    <div><dt className="eyebrow">Account name</dt><dd className="mt-1 text-ink-900">{paymentSettings.bankAccountName}</dd></div>
+                    <div><dt className="eyebrow">Account number</dt><dd className="mt-1 break-all font-mono text-ink-900">{paymentSettings.bankAccountNumber}</dd></div>
+                    {paymentSettings.bankBranch && <div><dt className="eyebrow">Branch</dt><dd className="mt-1 text-ink-700">{paymentSettings.bankBranch}</dd></div>}
+                    {paymentSettings.bankSwiftCode && <div><dt className="eyebrow">SWIFT / BIC</dt><dd className="mt-1 font-mono text-ink-700">{paymentSettings.bankSwiftCode}</dd></div>}
+                  </dl>
+                ) : <p className="mt-3 text-xs text-ink-500">Bank details have not been added by the property yet.</p>}
+              </label>
+
+              <label className={`border p-4 transition-colors ${paymentMethod === 'mobile_money' ? 'border-gold-bronze bg-paper-warm' : 'border-ink-100'} ${!paymentMethodConfigured(paymentSettings, 'mobile_money') ? 'opacity-65' : ''}`}>
+                <span className="flex items-center gap-3">
+                  <input type="radio" name="payment-method" value="mobile_money" checked={paymentMethod === 'mobile_money'} disabled={!paymentMethodConfigured(paymentSettings, 'mobile_money')} onChange={() => setPaymentMethod('mobile_money')} className="accent-[#B49A62]" />
+                  <Smartphone className="h-5 w-5 text-gold-deep" aria-hidden="true" />
+                  <span className="text-sm font-medium text-ink-900">Mobile money</span>
+                </span>
+                {paymentMethodConfigured(paymentSettings, 'mobile_money') ? (
+                  <dl className="mt-4 space-y-3 border-t border-ink-200 pt-4 text-sm">
+                    {paymentSettings.mobileMoneyProvider && <div><dt className="eyebrow">Network</dt><dd className="mt-1 text-ink-700">{paymentSettings.mobileMoneyProvider}</dd></div>}
+                    <div><dt className="eyebrow">Registered name</dt><dd className="mt-1 text-ink-900">{paymentSettings.mobileMoneyAccountName}</dd></div>
+                    <div><dt className="eyebrow">Mobile money number</dt><dd className="mt-1 break-all font-mono text-ink-900">{paymentSettings.mobileMoneyNumber}</dd></div>
+                    {paymentSettings.mobileMoneyMerchantCode && <div><dt className="eyebrow">Merchant code</dt><dd className="mt-1 font-mono text-ink-700">{paymentSettings.mobileMoneyMerchantCode}</dd></div>}
+                  </dl>
+                ) : <p className="mt-3 text-xs text-ink-500">Mobile money details have not been added by the property yet.</p>}
+              </label>
+
+              <label className={`border p-4 transition-colors ${paymentMethod === 'other' ? 'border-gold-bronze bg-paper-warm' : 'border-ink-100'}`}>
+                <span className="flex items-center gap-3">
+                  <input type="radio" name="payment-method" value="other" checked={paymentMethod === 'other'} onChange={() => setPaymentMethod('other')} className="accent-[#B49A62]" />
+                  <ShieldCheck className="h-5 w-5 text-gold-deep" aria-hidden="true" />
+                  <span className="text-sm font-medium text-ink-900">{paymentSettings.otherPaymentName || 'Another method'}</span>
+                </span>
+                {paymentMethodConfigured(paymentSettings, 'other') ? (
+                  <dl className="mt-4 space-y-3 border-t border-ink-200 pt-4 text-sm">
+                    {paymentSettings.otherPaymentRecipient && <div><dt className="eyebrow">Recipient</dt><dd className="mt-1 text-ink-900">{paymentSettings.otherPaymentRecipient}</dd></div>}
+                    {paymentSettings.otherPaymentDetails && <div><dt className="eyebrow">Account / payment details</dt><dd className="mt-1 break-words font-mono text-ink-900">{paymentSettings.otherPaymentDetails}</dd></div>}
+                    {paymentSettings.otherPaymentInstructions && <div><dt className="eyebrow">Instructions</dt><dd className="mt-1 whitespace-pre-line text-ink-700">{paymentSettings.otherPaymentInstructions}</dd></div>}
+                  </dl>
+                ) : <p className="mt-3 text-xs text-ink-500">Ask the Demi team to arrange another payment method after confirming your request.</p>}
+              </label>
+            </div>
+          </fieldset>
+
+          <fieldset className="space-y-4" disabled={Boolean(submittedRequest)}>
+            <legend className="font-medium text-ink-900">When would you like to pay?</legend>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className={`flex items-start gap-3 border p-4 ${paymentTiming === 'after_confirmation' ? 'border-gold-bronze bg-paper-warm' : 'border-ink-100'}`}>
+                <input type="radio" name="payment-timing" value="after_confirmation" checked={paymentTiming === 'after_confirmation'} onChange={() => { setPaymentTiming('after_confirmation'); setRootError(''); }} className="mt-1 accent-[#B49A62]" />
+                <span><span className="block text-sm font-medium text-ink-900">After property confirmation</span><span className="mt-1 block text-xs leading-relaxed text-ink-500">Send your payment preference now; pay only after the team confirms availability and the final amount.</span></span>
+              </label>
+              <label className={`flex items-start gap-3 border p-4 ${paymentTiming === 'pay_now' ? 'border-gold-bronze bg-paper-warm' : 'border-ink-100'} ${(!paymentMethodConfigured(paymentSettings, paymentMethod) || estimate === undefined) ? 'opacity-60' : ''}`}>
+                <input type="radio" name="payment-timing" value="pay_now" checked={paymentTiming === 'pay_now'} disabled={!paymentMethodConfigured(paymentSettings, paymentMethod) || estimate === undefined || estimate <= 0} onChange={() => { setPaymentTiming('pay_now'); setRootError(''); }} className="mt-1 accent-[#B49A62]" />
+                <span><span className="block text-sm font-medium text-ink-900">Pay directly now</span><span className="mt-1 block text-xs leading-relaxed text-ink-500">Pay the full current estimate, then upload proof for the admin to review.</span></span>
+              </label>
+            </div>
+          </fieldset>
+
+          {paymentTiming === 'pay_now' && (
+            <div className="space-y-4 border border-gold-bronze/40 bg-paper-warm p-5">
+              <div className="flex flex-wrap items-baseline justify-between gap-3">
+                <p className="text-sm font-medium text-ink-900">Full estimated amount</p>
+                <p className="font-display text-2xl text-ink-900">{estimate !== undefined ? priceLabel(estimate, nightlyRate?.currency ?? '') : 'To be confirmed'}</p>
+              </div>
+              <p className="text-xs leading-relaxed text-ink-600">This is the current estimate, not a confirmed final price. First create your request reference; use it as the transfer reference, then upload proof. Payment does not reserve the room, and the property must verify availability and the final amount.</p>
+              {submittedRequest ? (
+                <>
+                  <p className="border-l-2 border-gold bg-paper px-4 py-3 text-sm text-ink-800">Use this reference in your transfer details: <strong className="font-mono">{submittedRequest}</strong></p>
+                  <label className="block text-xs font-medium uppercase tracking-[0.12em] text-ink-500">
+                    Upload payment proof (JPG, PNG, WebP, HEIC, HEIF, or PDF · max 5 MB)
+                    <input
+                      type="file"
+                      accept=".jpg,.jpeg,.png,.webp,.heic,.heif,.pdf,image/jpeg,image/png,image/webp,image/heic,image/heif,application/pdf"
+                      onChange={(event) => {
+                        setPaymentProofFile(event.target.files?.[0] ?? null);
+                        setRootError('');
+                      }}
+                      className="mt-2 block w-full text-sm text-ink-600 file:mr-4 file:border file:border-ink-200 file:bg-paper file:px-4 file:py-2 file:text-xs file:font-semibold file:uppercase file:tracking-[0.1em] file:text-ink-800"
+                    />
+                  </label>
+                  {paymentProofFile && <p className="text-xs text-ink-600">Selected: {paymentProofFile.name} ({(paymentProofFile.size / 1024 / 1024).toFixed(2)} MB)</p>}
+                </>
+              ) : (
+                <p className="border-l-2 border-gold bg-paper px-4 py-3 text-sm text-ink-700">Send your payment choice to create a request reference first. The transfer reference will appear here before you pay.</p>
+              )}
+            </div>
+          )}
+
+          {rootError && <p className="text-sm text-rose-700" role="alert">{rootError}</p>}
+          <div className="flex flex-wrap gap-3">
+            <button type="button" disabled={creating || Boolean(submittedRequest)} onClick={() => setStep(4)} className="btn-outline inline-flex items-center gap-2 px-6 py-3 text-xs uppercase tracking-[0.12em] disabled:opacity-50"><ArrowLeft className="h-4 w-4" aria-hidden="true" /> Back to review</button>
+            <button type="button" disabled={creating || paymentSettingsLoading || (Boolean(submittedRequest) && paymentTiming === 'pay_now' && !paymentProofFile && !uploadedProofPath)} onClick={() => void submitBookingRequest()} className="btn-gold inline-flex items-center gap-2 px-6 py-3 text-xs uppercase tracking-[0.12em] disabled:opacity-60">
+              {creating ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : <ArrowRight className="h-4 w-4" aria-hidden="true" />}
+              {creating ? submittedRequest ? 'Attaching proof…' : 'Creating request…' : submittedRequest ? 'Submit payment proof' : paymentTiming === 'pay_now' ? 'Create request reference' : 'Send booking request'}
+            </button>
+          </div>
+        </section>
+      )}
+      {step === 6 && submittedRequest && selectedApartment && (
         <section className="space-y-6 border border-ink-100 bg-paper p-6 sm:p-8" aria-labelledby="request-sent-title">
           <div className="flex h-12 w-12 items-center justify-center rounded-full bg-paper-warm text-gold-deep">
             <Check className="h-6 w-6" aria-hidden="true" />
           </div>
           <div>
-            <p className="eyebrow">Step 5 of 6 · Request received</p>
+            <p className="eyebrow">Step 6 of 6 · Request received</p>
             <h2 id="request-sent-title" className="display mt-2 text-[2rem] text-ink-900 md:text-[2.25rem]">Your request is with the property.</h2>
             <p className="mt-3 text-sm leading-relaxed text-ink-600">
-              Your request for {selectedApartment.name} was sent to the property. This is not a confirmed booking and the dates are not held. The team will verify availability, capacity, room details, and the final price before contacting you.
+              Your request for {selectedApartment.name} has been sent to the Demi team. It is not a confirmed booking and the dates are not held. The team will verify availability, capacity, room details, and the final price.
             </p>
           </div>
           <p className="border-l-2 border-gold bg-paper-warm px-4 py-3 text-sm text-ink-700">
             Request reference: <span className="font-semibold">{submittedRequest}</span>
           </p>
-          <p className="text-sm text-ink-500">No payment has been taken. Keep this reference and use the same email address to check for updates. Continue for post-confirmation payment options.</p>
+          <div className="border border-ink-100 p-4">
+            <p className="text-sm font-medium text-ink-900">
+              Payment preference: {paymentMethod === 'bank_transfer' ? 'Bank transfer' : paymentMethod === 'mobile_money' ? 'Mobile money' : paymentSettings.otherPaymentName || 'Another method'}
+            </p>
+            {paymentTiming === 'pay_now' ? (
+              <>
+                <p className="mt-2 text-sm text-ink-600">Amount submitted for review: {estimate !== undefined ? priceLabel(estimate, nightlyRate?.currency ?? '') : 'Estimate unavailable'}.</p>
+                <p className="mt-2 text-sm leading-relaxed text-ink-600">Your payment proof is attached and is awaiting admin verification. Payment does not confirm or hold the requested dates; the Demi team will contact you if availability or the final amount differs.</p>
+              </>
+            ) : (
+              <p className="mt-2 text-sm leading-relaxed text-ink-600">You asked to pay after confirmation. No payment proof was submitted or payment taken. The team will provide the final amount after checking availability.</p>
+            )}
+          </div>
+          <p className="text-sm text-ink-500">Use your request reference and the same email address to track updates. Never send card numbers or security codes through this form.</p>
           <div className="flex flex-wrap gap-3">
-            <button type="button" onClick={() => setStep(6)} className="btn-gold inline-flex items-center gap-2 px-5 py-3 text-xs uppercase tracking-[0.12em]">
-              Continue to payment <ArrowRight className="h-4 w-4" aria-hidden="true" />
-            </button>
-            <Link to={`/booking/track?reference=${encodeURIComponent(submittedRequest)}`} className="btn-outline inline-flex items-center gap-2 px-5 py-3 text-xs uppercase tracking-[0.12em]">
+            <Link to={`/booking/track?reference=${encodeURIComponent(submittedRequest)}`} className="btn-gold inline-flex items-center gap-2 px-5 py-3 text-xs uppercase tracking-[0.12em]">
               Track request status <ArrowRight className="h-4 w-4" aria-hidden="true" />
             </Link>
             <Link to={getApartmentPath(selectedApartment)} className="btn-outline px-5 py-3 text-xs uppercase tracking-[0.12em]">Back to {selectedApartment.name}</Link>
-          </div>
-        </section>
-      )}
-      {step === 6 && submittedRequest && selectedApartment && (
-        <section className="space-y-6 border border-ink-100 bg-paper p-6 sm:p-8" aria-labelledby="request-payment-title">
-          <div className="flex h-12 w-12 items-center justify-center rounded-full bg-paper-warm text-gold-deep">
-            <ShieldCheck className="h-6 w-6" aria-hidden="true" />
-          </div>
-          <div>
-            <p className="eyebrow">Step 6 of 6 · Payment</p>
-            <h2 id="request-payment-title" className="display mt-2 text-[2rem] text-ink-900 md:text-[2.25rem]">Payment comes after confirmation.</h2>
-            <p className="mt-3 text-sm leading-relaxed text-ink-600">
-              Your request for {selectedApartment.name} is not yet a booking. The property must first confirm the room, guest capacity, dates, and final price. There is no payment due now, and no payment link has been created for this request.
-            </p>
-          </div>
-          <div className="border-l-2 border-gold bg-paper-warm px-4 py-4">
-            <p className="text-sm font-medium text-ink-900">Request reference: {submittedRequest}</p>
-            <p className="mt-2 text-sm leading-relaxed text-ink-600">
-              Keep this reference. You can check the request status later with this reference and the email used to submit it. Never send card numbers or security codes by email or through this form.
-            </p>
-          </div>
-          <div className="grid gap-4 sm:grid-cols-2">
-            <article className="border border-ink-100 p-4">
-              <p className="text-sm font-medium text-ink-900">Card payment</p>
-              <p className="mt-2 text-sm leading-relaxed text-ink-600">
-                If accepted for your stay, card payment may be offered through a secure Flutterwave checkout link, if enabled. Card details are never entered on this website.
-              </p>
-            </article>
-            <article className="border border-ink-100 p-4">
-              <p className="text-sm font-medium text-ink-900">Bank transfer</p>
-              <p className="mt-2 text-sm leading-relaxed text-ink-600">
-                Ask the property about bank transfer after confirmation. It will provide verified account details and the final amount. No payment is due now.
-              </p>
-            </article>
-            <article className="border border-ink-100 p-4">
-              <p className="text-sm font-medium text-ink-900">Mobile money</p>
-              <p className="mt-2 text-sm leading-relaxed text-ink-600">
-                Ask about MTN MoMo or Airtel Money after confirmation. The property will provide the current verified number and recipient name. Do not send money before confirmation.
-              </p>
-            </article>
-            <article className="flex flex-col items-start border border-ink-100 p-4">
-              <p className="text-sm font-medium text-ink-900">Another payment method</p>
-              <p className="mt-2 text-sm leading-relaxed text-ink-600">
-                Need a different method? Request it from the property after your stay is confirmed.
-              </p>
-              <Link
-                to={`/contact?topic=payment&reference=${encodeURIComponent(submittedRequest)}`}
-                className="link-line mt-4 text-ink-900"
-              >
-                Request another method <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-              </Link>
-            </article>
-          </div>
-          <div className="flex flex-wrap gap-3">
-            <button type="button" onClick={() => setStep(5)} className="btn-outline inline-flex items-center gap-2 px-5 py-3 text-xs uppercase tracking-[0.12em]">
-              <ArrowLeft className="h-4 w-4" aria-hidden="true" /> Back to request
-            </button>
-            <Link to={`/booking/track?reference=${encodeURIComponent(submittedRequest)}`} className="btn-outline inline-flex items-center gap-2 px-5 py-3 text-xs uppercase tracking-[0.12em]">
-              Track request status <ArrowRight className="h-4 w-4" aria-hidden="true" />
-            </Link>
-            <Link to="/contact" className="btn-gold inline-flex items-center gap-2 px-5 py-3 text-xs uppercase tracking-[0.12em]">
-              Contact the property <ArrowRight className="h-4 w-4" aria-hidden="true" />
-            </Link>
           </div>
         </section>
       )}
